@@ -1,6 +1,8 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import gspread
+from google.oauth2.service_account import Credentials
 from datetime import datetime
 from streamlit_autorefresh import st_autorefresh
 
@@ -42,133 +44,59 @@ with st.sidebar:
 
 st.title("💰 Controle Financeiro & Patrimônio")
 st.caption(
-    f"Sincronização automática ativa (3 min) • Última leitura: {datetime.now().strftime('%H:%M:%S')}"
+    f"Conexão privada via Google Sheets (3 min) • Última leitura: {datetime.now().strftime('%H:%M:%S')}"
 )
 
-if "transacoes" not in st.session_state:
-    st.session_state.transacoes = pd.DataFrame([
-        {
-            "Data": "2026-12-01",
-            "Tipo": "Entrada (Pix)",
-            "Categoria": "Salário / Renda",
-            "Descricao": "Pix Recebido",
-            "Valor": 3200.00,
-        },
-        {
-            "Data": "2026-12-02",
-            "Tipo": "Saída (Débito/Pix)",
-            "Categoria": "Alimentação",
-            "Descricao": "Supermercado",
-            "Valor": 350.00,
-        },
-        {
-            "Data": "2026-12-03",
-            "Tipo": "Saída (Débito/Pix)",
-            "Categoria": "Transporte",
-            "Descricao": "Combustível",
-            "Valor": 95.00,
-        },
-        {
-            "Data": "2026-12-04",
-            "Tipo": "Saída (Débito/Pix)",
-            "Categoria": "Lazer",
-            "Descricao": "iFood / Lanche",
-            "Valor": 68.50,
-        },
-    ])
 
-if "investimentos" not in st.session_state:
-    st.session_state.investimentos = pd.DataFrame([
-        {"Ativo": "KNCR11", "Classe": "FIIs", "Valor Atual": 1500.00},
-        {"Ativo": "VALE3", "Classe": "Ações", "Valor Atual": 1200.00},
-        {"Ativo": "Caixinha / CDB", "Classe": "Renda Fixa", "Valor Atual": 2800.00},
-    ])
+@st.cache_resource
+def conectar_gspread():
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets.readonly",
+        "https://www.googleapis.com/auth/drive.readonly",
+    ]
+    creds = Credentials.from_service_account_info(
+        dict(st.secrets["gcp_service_account"]), scopes=scopes
+    )
+    return gspread.authorize(creds)
+
+
+@st.cache_data(ttl=180)
+def ler_abas_planilha(sheet_id: str):
+    gc = conectar_gspread()
+    sh = gc.open_by_key(sheet_id)
+    dados = {}
+    for ws in sh.worksheets():
+        valores = ws.get_all_values()
+        if valores:
+            dados[ws.title] = pd.DataFrame(valores)
+    return dados
+
+
+sheet_id = st.secrets.get("sheet_id", "")
+
+if not sheet_id or "gcp_service_account" not in st.secrets:
+    st.warning(
+        "Configure `sheet_id` e `[gcp_service_account]` em Manage app > Settings > Secrets."
+    )
+    st.stop()
+
+try:
+    abas = ler_abas_planilha(sheet_id)
+except Exception as e:
+    st.error(f"Erro ao ler a planilha: {e}")
+    st.stop()
 
 with st.sidebar:
-    st.header("➕ Novo Lançamento")
-    with st.form("form_lancamento", clear_on_submit=True):
-        tipo = st.selectbox(
-            "Movimentação",
-            ["Entrada (Pix)", "Saída (Débito/Pix)", "Saída (Cartão)"],
-        )
-        categoria = st.selectbox(
-            "Categoria",
-            [
-                "Salário / Renda",
-                "Alimentação",
-                "Transporte",
-                "Contas Fixas",
-                "Lazer",
-                "Compras",
-                "Outros",
-            ],
-        )
-        descricao = st.text_input("Descrição (ex: Pix cliente, Almoço)")
-        valor = st.number_input("Valor (R$)", min_value=0.01, step=10.0, format="%.2f")
-        submitted = st.form_submit_button("Registrar Agora", use_container_width=True)
+    st.header("📑 Abas da Planilha")
+    aba_selecionada = st.selectbox("Escolher aba", list(abas.keys()))
 
-        if submitted and valor > 0:
-            nova_linha = pd.DataFrame([{
-                "Data": datetime.now().strftime("%Y-%m-%d"),
-                "Tipo": tipo,
-                "Categoria": categoria,
-                "Descricao": descricao if descricao else tipo,
-                "Valor": valor,
-            }])
-            st.session_state.transacoes = pd.concat(
-                [nova_linha, st.session_state.transacoes], ignore_index=True
-            )
-            st.success("Contabilizado!")
+df_aba = abas[aba_selecionada]
 
-df = st.session_state.transacoes
-df_inv = st.session_state.investimentos
-
-entradas = df[df["Tipo"].str.contains("Entrada")]["Valor"].sum()
-saidas = df[df["Tipo"].str.contains("Saída")]["Valor"].sum()
-saldo_conta = entradas - saidas
-total_investido = df_inv["Valor Atual"].sum()
-patrimonio_total = saldo_conta + total_investido
-
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("Saldo em Conta", f"R$ {saldo_conta:,.2f}")
-col2.metric("Entradas (Pix)", f"R$ {entradas:,.2f}")
-col3.metric("Gastos Totais", f"R$ {saidas:,.2f}")
-col4.metric(
-    "Patrimônio Total",
-    f"R$ {patrimonio_total:,.2f}",
-    delta=f"Investido: R$ {total_investido:,.2f}",
-)
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Abas Carregadas", str(len(abas)))
+c2.metric("Aba Atual", aba_selecionada)
+c3.metric("Linhas Lidas", str(len(df_aba)))
+c4.metric("Sync", "3 min")
 
 st.divider()
-
-aba_fluxo, aba_invest = st.tabs(
-    ["📊 Fluxo de Caixa & Gastos", "📈 Carteira de Investimentos"]
-)
-
-with aba_fluxo:
-    c1, c2 = st.columns([1, 1.3])
-    with c1:
-        st.subheader("Gastos por Categoria")
-        df_gastos = df[df["Tipo"].str.contains("Saída")]
-        if not df_gastos.empty:
-            fig = px.pie(df_gastos, values="Valor", names="Categoria", hole=0.45)
-            fig.update_layout(margin=dict(t=20, b=20, l=0, r=0))
-            st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.info("Nenhum gasto registrado ainda.")
-
-    with c2:
-        st.subheader("Extrato Recente")
-        st.dataframe(df, use_container_width=True, hide_index=True)
-
-with aba_invest:
-    c3, c4 = st.columns([1, 1.3])
-    with c3:
-        st.subheader("Distribuição da Carteira")
-        fig_inv = px.pie(df_inv, values="Valor Atual", names="Classe", hole=0.45)
-        fig_inv.update_layout(margin=dict(t=20, b=20, l=0, r=0))
-        st.plotly_chart(fig_inv, use_container_width=True)
-
-    with c4:
-        st.subheader("Meus Ativos")
-        st.dataframe(df_inv, use_container_width=True, hide_index=True)
+st.dataframe(df_aba, use_container_width=True)
