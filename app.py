@@ -1,3 +1,4 @@
+import unicodedata
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -8,6 +9,62 @@ from datetime import datetime
 from streamlit_autorefresh import st_autorefresh
 
 st.set_page_config(page_title="Meu Controle Financeiro", page_icon="💰", layout="wide")
+
+# CSS para cards compactos e legíveis sem cortar números com "..."
+st.markdown(
+    """
+    <style>
+    .card-kpi {
+        background-color: #181a1f;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        padding: 14px 16px;
+        margin-bottom: 8px;
+    }
+    .card-label {
+        font-size: 0.82rem;
+        color: #9ca3af;
+        margin-bottom: 6px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .card-value {
+        font-size: 1.45rem;
+        font-weight: 700;
+        color: #f9fafb;
+        line-height: 1.2;
+        white-space: nowrap;
+    }
+    .card-sub {
+        font-size: 0.78rem;
+        color: #60a5fa;
+        margin-top: 6px;
+        white-space: nowrap;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+def render_kpi(col, label, value, sub=None):
+    sub_html = f'<div class="card-sub">{sub}</div>' if sub else ""
+    col.markdown(
+        f"""
+        <div class="card-kpi">
+            <div class="card-label" title="{label}">{label}</div>
+            <div class="card-value">{value}</div>
+            {sub_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def normalizar(texto: str) -> str:
+    txt = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode("ascii")
+    return " ".join(txt.lower().strip().split())
 
 
 # --- TELA DE SENHA ---
@@ -35,7 +92,6 @@ def verificar_senha():
 if not verificar_senha():
     st.stop()
 
-# Atualização automática a cada 3 minutos (180.000 ms)
 st_autorefresh(interval=180 * 1000, key="auto_refresh_3min")
 
 with st.sidebar:
@@ -78,7 +134,7 @@ def limpar_numero(val):
         .replace("\xa0", "")
         .strip()
     )
-    if not s or s in ("#N/A", "#DIV/0!", "-", "nan", "None"):
+    if not s or s in ("#N/A", "#DIV/0!", "-", "nan", "None", "#REF!", "#VALUE!"):
         return 0.0
     if "," in s and "." in s:
         s = s.replace(".", "").replace(",", ".")
@@ -90,27 +146,38 @@ def limpar_numero(val):
         return 0.0
 
 
-def buscar_valor_ao_lado(df: pd.DataFrame, rotulo: str) -> float:
-    rotulo_low = rotulo.strip().lower()
+def buscar_valor_por_rotulo(df: pd.DataFrame, rotulos: list[str]) -> float:
+    alvos = [normalizar(r) for r in rotulos]
     for r in range(len(df)):
         for c in range(len(df.columns)):
-            cel = str(df.iat[r, c]).strip().lower()
-            if cel == rotulo_low and c + 1 < len(df.columns):
-                return limpar_numero(df.iat[r, c + 1])
+            cel = normalizar(df.iat[r, c])
+            if not cel:
+                continue
+            if cel in alvos or any(a in cel for a in alvos):
+                # 1) Procura à direita na mesma linha
+                for col_offset in (1, 2):
+                    if c + col_offset < len(df.columns):
+                        txt_dir = str(df.iat[r, c + col_offset]).strip()
+                        if txt_dir:
+                            return limpar_numero(txt_dir)
+                # 2) Procura logo abaixo na mesma coluna (caso de cabeçalho sobre valor)
+                if r + 1 < len(df):
+                    txt_baixo = str(df.iat[r + 1, c]).strip()
+                    if txt_baixo:
+                        return limpar_numero(txt_baixo)
     return 0.0
 
 
 def extrair_bloco_horizontal(df: pd.DataFrame, nome_linha: str) -> pd.DataFrame:
-    """Lê os itens da linha acima e os valores na linha do nome_linha (ex: Conta/Investimento)."""
-    alvo = nome_linha.strip().lower()
+    alvo = normalizar(nome_linha)
     for r in range(len(df)):
         for c in range(len(df.columns)):
-            if str(df.iat[r, c]).strip().lower() == alvo:
+            if normalizar(df.iat[r, c]) == alvo:
                 itens = []
                 for col in range(c + 1, len(df.columns)):
                     nome_item = str(df.iat[r - 1, col]).strip() if r - 1 >= 0 else ""
                     val_item = limpar_numero(df.iat[r, col])
-                    if nome_item and nome_item.lower() not in ("nan", "none"):
+                    if nome_item and normalizar(nome_item) not in ("nan", "none"):
                         itens.append({"Item": nome_item, "Valor": val_item})
                 return pd.DataFrame(itens)
     return pd.DataFrame(columns=["Item", "Valor"])
@@ -131,7 +198,7 @@ def extrair_tabela_ativos(df: pd.DataFrame) -> pd.DataFrame:
             linhas = []
             for rr in range(r + 1, len(df)):
                 ativo = str(df.iat[rr, start_col]).strip()
-                if not ativo or ativo.lower() in ("total", "nan", "none"):
+                if not ativo or normalizar(ativo) in ("total", "nan", "none"):
                     if linhas:
                         break
                     continue
@@ -145,15 +212,15 @@ def extrair_tabela_ativos(df: pd.DataFrame) -> pd.DataFrame:
 
 def extrair_rentabilidade(df: pd.DataFrame) -> pd.DataFrame:
     for r in range(len(df)):
-        linha_vals = [str(x).strip() for x in df.iloc[r].tolist()]
-        if "Mês" in linha_vals and "Carteira" in linha_vals:
-            mes_idx = linha_vals.index("Mês")
-            candidatos = ["Guepardo Master", "IBOVESPA", "Carteira", "SP500"]
+        linha_vals = [normalizar(x) for x in df.iloc[r].tolist()]
+        if "mes" in linha_vals and "carteira" in linha_vals:
+            mes_idx = linha_vals.index("mes")
+            candidatos = ["guepardo master", "ibovespa", "carteira", "sp500"]
             col_map = {}
             for nome in candidatos:
                 for idx in range(mes_idx, len(linha_vals)):
-                    if nome.lower() in linha_vals[idx].lower():
-                        col_map[nome] = idx
+                    if nome in linha_vals[idx]:
+                        col_map[nome.title()] = idx
                         break
             dados_mes = []
             for rr in range(r + 1, len(df)):
@@ -164,7 +231,7 @@ def extrair_rentabilidade(df: pd.DataFrame) -> pd.DataFrame:
                 for nome, idx in col_map.items():
                     registro[nome] = limpar_numero(df.iat[rr, idx])
                 dados_mes.append(registro)
-                if mes.lower() in ("no ano", "ano", "total"):
+                if normalizar(mes) in ("no ano", "ano", "total"):
                     break
             return pd.DataFrame(dados_mes)
     return pd.DataFrame()
@@ -197,17 +264,17 @@ with st.sidebar:
 df_dre = abas[aba_base]
 
 # --- CARDS DE TOPO ---
-total_liquido = buscar_valor_ao_lado(df_dre, "Total Liquido")
-total_bruto_curto = buscar_valor_ao_lado(df_dre, "Total Bruto curto")
-total_longo = buscar_valor_ao_lado(df_dre, "Total longo")
-tlq_tbc = buscar_valor_ao_lado(df_dre, "Tlq/Tbc")
-tlq_tl = buscar_valor_ao_lado(df_dre, "Tlq/TL")
+total_liquido = buscar_valor_por_rotulo(df_dre, ["Total Liquido", "Total Líquido"])
+total_bruto_curto = buscar_valor_por_rotulo(df_dre, ["Total Bruto curto", "Total Bruto Curto"])
+total_longo = buscar_valor_por_rotulo(df_dre, ["Total longo", "Total Longo"])
+tlq_tbc = buscar_valor_por_rotulo(df_dre, ["Tlq/Tbc"])
+tlq_tl = buscar_valor_por_rotulo(df_dre, ["Tlq/TL"])
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Total Líquido", f"R$ {total_liquido:,.2f}")
-c2.metric("Total Bruto Curto", f"R$ {total_bruto_curto:,.2f}")
-c3.metric("Total Longo", f"R$ {total_longo:,.2f}")
-c4.metric("Relação Tlq / TL", f"{tlq_tl:,.2f}%", delta=f"Tlq/Tbc: {tlq_tbc:,.2f}%")
+render_kpi(c1, "Total Líquido", f"R$ {total_liquido:,.2f}")
+render_kpi(c2, "Total Bruto Curto", f"R$ {total_bruto_curto:,.2f}")
+render_kpi(c3, "Total Longo", f"R$ {total_longo:,.2f}")
+render_kpi(c4, "Relação Tlq / TL", f"{tlq_tl:,.2f}%", f"Tlq/Tbc: {tlq_tbc:,.2f}%")
 
 st.divider()
 
@@ -255,12 +322,18 @@ with aba2:
         st.info("Tabela de ativos não localizada na aba selecionada.")
 
     st.subheader("Indicadores de Risco e Retorno")
+    vol_anual = buscar_valor_por_rotulo(df_dre, ["Volatilidade Anualizada"])
+    ret_anual = buscar_valor_por_rotulo(df_dre, ["Retorno Anualizado"])
+    sharpe = buscar_valor_por_rotulo(df_dre, ["Indice de Sharpe", "Índice de Sharpe"])
+    sortino = buscar_valor_por_rotulo(df_dre, ["Sortino"])
+    alpha = buscar_valor_por_rotulo(df_dre, ["Alpha"])
+
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Vol. Anualizada", f"{buscar_valor_ao_lado(df_dre, 'Volatilidade Anualizada'):,.3f}%")
-    m2.metric("Retorno Anualizado", f"{buscar_valor_ao_lado(df_dre, 'Retorno Anualizado'):,.2f}%")
-    m3.metric("Índice de Sharpe", f"{buscar_valor_ao_lado(df_dre, 'Índice de Sharpe'):,.2f}")
-    m4.metric("Sortino", f"{buscar_valor_ao_lado(df_dre, 'Sortino'):,.2f}")
-    m5.metric("Alpha", f"{buscar_valor_ao_lado(df_dre, 'Alpha'):,.2f}%")
+    render_kpi(m1, "Vol. Anualizada", f"{vol_anual:,.3f}%")
+    render_kpi(m2, "Retorno Anualizado", f"{ret_anual:,.2f}%")
+    render_kpi(m3, "Índice de Sharpe", f"{sharpe:,.2f}")
+    render_kpi(m4, "Sortino", f"{sortino:,.2f}")
+    render_kpi(m5, "Alpha", f"{alpha:,.2f}%")
 
 with aba3:
     st.subheader("Comparativo Mensal de Rentabilidade (%)")
