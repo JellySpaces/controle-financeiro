@@ -6,18 +6,75 @@ from streamlit_autorefresh import st_autorefresh
 
 st.set_page_config(page_title="Meu Controle Financeiro", page_icon="💰", layout="wide")
 
+
+# --- TELA DE SENHA ---
+def verificar_senha():
+    if st.session_state.get("autenticado"):
+        return True
+
+    st.title("🔒 Acesso Restrito")
+    st.caption("Digite a senha para abrir o seu painel financeiro.")
+
+    with st.form("form_login"):
+        senha_digitada = st.text_input("Senha", type="password")
+        entrar = st.form_submit_button("Entrar")
+
+        if entrar:
+            senha_correta = st.secrets.get("app_password", "")
+            if senha_correta and senha_digitada == senha_correta:
+                st.session_state["autenticado"] = True
+                st.rerun()
+            else:
+                st.error("Senha incorreta.")
+    return False
+
+
+if not verificar_senha():
+    st.stop()
+
 # Atualização automática a cada 3 minutos (180.000 ms)
 st_autorefresh(interval=180 * 1000, key="auto_refresh_3min")
 
+with st.sidebar:
+    if st.button("Sair / Bloquear"):
+        st.session_state["autenticado"] = False
+        st.rerun()
+
 st.title("💰 Controle Financeiro & Patrimônio")
-st.caption(f"Sincronização automática ativa (3 min) • Última leitura: {datetime.now().strftime('%H:%M:%S')}")
+st.caption(
+    f"Sincronização automática ativa (3 min) • Última leitura: {datetime.now().strftime('%H:%M:%S')}"
+)
 
 if "transacoes" not in st.session_state:
     st.session_state.transacoes = pd.DataFrame([
-        {"Data": "2026-12-01", "Tipo": "Entrada (Pix)", "Categoria": "Salário / Renda", "Descricao": "Pix Recebido", "Valor": 3200.00},
-        {"Data": "2026-12-02", "Tipo": "Saída (Débito/Pix)", "Categoria": "Alimentação", "Descricao": "Supermercado", "Valor": 350.00},
-        {"Data": "2026-12-03", "Tipo": "Saída (Débito/Pix)", "Categoria": "Transporte", "Descricao": "Combustível", "Valor": 95.00},
-        {"Data": "2026-12-04", "Tipo": "Saída (Débito/Pix)", "Categoria": "Lazer", "Descricao": "iFood / Lanche", "Valor": 68.50},
+        {
+            "Data": "2026-12-01",
+            "Tipo": "Entrada (Pix)",
+            "Categoria": "Salário / Renda",
+            "Descricao": "Pix Recebido",
+            "Valor": 3200.00,
+        },
+        {
+            "Data": "2026-12-02",
+            "Tipo": "Saída (Débito/Pix)",
+            "Categoria": "Alimentação",
+            "Descricao": "Supermercado",
+            "Valor": 350.00,
+        },
+        {
+            "Data": "2026-12-03",
+            "Tipo": "Saída (Débito/Pix)",
+            "Categoria": "Transporte",
+            "Descricao": "Combustível",
+            "Valor": 95.00,
+        },
+        {
+            "Data": "2026-12-04",
+            "Tipo": "Saída (Débito/Pix)",
+            "Categoria": "Lazer",
+            "Descricao": "iFood / Lanche",
+            "Valor": 68.50,
+        },
     ])
 
 if "investimentos" not in st.session_state:
@@ -30,8 +87,22 @@ if "investimentos" not in st.session_state:
 with st.sidebar:
     st.header("➕ Novo Lançamento")
     with st.form("form_lancamento", clear_on_submit=True):
-        tipo = st.selectbox("Movimentação", ["Entrada (Pix)", "Saída (Débito/Pix)", "Saída (Cartão)"])
-        categoria = st.selectbox("Categoria", ["Salário / Renda", "Alimentação", "Transporte", "Contas Fixas", "Lazer", "Compras", "Outros"])
+        tipo = st.selectbox(
+            "Movimentação",
+            ["Entrada (Pix)", "Saída (Débito/Pix)", "Saída (Cartão)"],
+        )
+        categoria = st.selectbox(
+            "Categoria",
+            [
+                "Salário / Renda",
+                "Alimentação",
+                "Transporte",
+                "Contas Fixas",
+                "Lazer",
+                "Compras",
+                "Outros",
+            ],
+        )
         descricao = st.text_input("Descrição (ex: Pix cliente, Almoço)")
         valor = st.number_input("Valor (R$)", min_value=0.01, step=10.0, format="%.2f")
         submitted = st.form_submit_button("Registrar Agora", use_container_width=True)
@@ -42,9 +113,11 @@ with st.sidebar:
                 "Tipo": tipo,
                 "Categoria": categoria,
                 "Descricao": descricao if descricao else tipo,
-                "Valor": valor
+                "Valor": valor,
             }])
-            st.session_state.transacoes = pd.concat([nova_linha, st.session_state.transacoes], ignore_index=True)
+            st.session_state.transacoes = pd.concat(
+                [nova_linha, st.session_state.transacoes], ignore_index=True
+            )
             st.success("Contabilizado!")
 
 df = st.session_state.transacoes
@@ -60,11 +133,17 @@ col1, col2, col3, col4 = st.columns(4)
 col1.metric("Saldo em Conta", f"R$ {saldo_conta:,.2f}")
 col2.metric("Entradas (Pix)", f"R$ {entradas:,.2f}")
 col3.metric("Gastos Totais", f"R$ {saidas:,.2f}")
-col4.metric("Patrimônio Total", f"R$ {patrimonio_total:,.2f}", delta=f"Investido: R$ {total_investido:,.2f}")
+col4.metric(
+    "Patrimônio Total",
+    f"R$ {patrimonio_total:,.2f}",
+    delta=f"Investido: R$ {total_investido:,.2f}",
+)
 
 st.divider()
 
-aba_fluxo, aba_invest = st.tabs(["📊 Fluxo de Caixa & Gastos", "📈 Carteira de Investimentos"])
+aba_fluxo, aba_invest = st.tabs(
+    ["📊 Fluxo de Caixa & Gastos", "📈 Carteira de Investimentos"]
+)
 
 with aba_fluxo:
     c1, c2 = st.columns([1, 1.3])
